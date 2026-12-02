@@ -13,7 +13,7 @@ Core Features
 
 Installation on iPad
 
-1. Sideload Warcraft_III_TfT_Lite_v1.0.0.ipa using AltStore, SideStore, Sideloadly, or LiveContainer.
+1. Sideload Warcraft_III_TfT_Lite_v1.1.0.ipa using AltStore, SideStore, Sideloadly, or LiveContainer.
 2. Open the Apple Files app, go to On My iPad, and open the Warcraft III folder.
 3. Copy your game data folder (containing war3.exe and .mpq archives) into Documents/WarcraftIII.
 4. Launch the app in landscape orientation, tap a campaign to highlight it, and tap again to start.

@@ -74,7 +74,8 @@ static void MapScreenToGame43(float nx, float ny, int mw, int mh, int* out_x, in
   CGRect bounds = [UIScreen mainScreen].bounds;
   float sw = bounds.size.width, sh = bounds.size.height;
   if (sw < sh) std::swap(sw, sh);
-  float game_w = sh * (4.0f / 3.0f);
+  float aspect = (mw > 0 && mh > 0) ? (float(mw) / float(mh)) : (4.0f / 3.0f);
+  float game_w = std::min(sw, sh * aspect);
   float left_margin = std::max(0.0f, (sw - game_w) * 0.5f);
   float gxn = std::clamp((nx * sw - left_margin) / std::max(1.0f, game_w), 0.0f, 1.0f);
   float gyn = std::clamp(ny, 0.0f, 1.0f);
@@ -275,6 +276,11 @@ extern "C" bool RefrozenIosHandleFinger(uint32_t type, int64_t finger_id, float 
 @interface RefrozenHudOverlay : UIView <UITextFieldDelegate>
 @property (nonatomic, assign) BOOL hpToggled;
 @property (nonatomic, assign) int savedGroupsMask;
+@property (nonatomic, assign) BOOL groupsExpanded;
+@property (nonatomic, strong) UIButton *groupsToggleBtn;
+@property (nonatomic, strong) NSMutableArray<UIButton *> *groupBtns;
+@property (nonatomic, strong) UIButton *baseBtn;
+@property (nonatomic, strong) UIButton *hpBtn;
 @property (nonatomic, assign) NSTimeInterval lastGroupTapTime;
 @property (nonatomic, assign) int lastGroupTapped;
 @property (nonatomic, strong) UITextField *hiddenField;
@@ -290,7 +296,7 @@ extern "C" bool RefrozenIosHandleFinger(uint32_t type, int64_t finger_id, float 
 - (UIButton *)makeWc3Btn:(NSString *)title frame:(CGRect)f fontSize:(CGFloat)sz {
   UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
   b.frame = f;
-  b.backgroundColor = [UIColor colorWithRed:0.08 green:0.07 blue:0.06 alpha:0.88];
+  b.backgroundColor = [UIColor colorWithRed:0.08 green:0.07 blue:0.06 alpha:0.74];
   b.layer.borderColor = [UIColor colorWithRed:0.78 green:0.62 blue:0.22 alpha:0.95].CGColor;
   b.layer.borderWidth = 1.8;
   b.layer.cornerRadius = 6.0;
@@ -308,41 +314,56 @@ extern "C" bool RefrozenIosHandleFinger(uint32_t type, int64_t finger_id, float 
     CGFloat playableH = H * 0.72f;
     CGFloat w = 52.0, h = 40.0, lx = 10.0, gap = 8.0, extraGap = 16.0;
 
-    // Leva strana: I-V centrirani u gornjem/srednjem delu, pa mali razmak, pa BASE i HP iznad mape
-    CGFloat totalLeftH = (7 * h) + (5 * gap) + extraGap;
-    CGFloat y = MAX(36.0f, (playableH - totalLeftH) * 0.5f + 16.0f);
+    // Leva strana: fiksni BASE i HP iznad sklopivog I-V menija
+    self.groupsExpanded = NO;
+    self.groupBtns = [NSMutableArray arrayWithCapacity:5];
+
+    self.baseBtn = [self makeWc3Btn:@"BASE" frame:CGRectMake(lx, 52.0, w, h) fontSize:12.5];
+    [self.baseBtn addTarget:self action:@selector(onBase:) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:self.baseBtn];
+
+    self.hpBtn = [self makeWc3Btn:@"HP" frame:CGRectMake(lx, 52.0, w, h) fontSize:13.0];
+    [self.hpBtn addTarget:self action:@selector(onHp:) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:self.hpBtn];
+
+    self.groupsToggleBtn = [self makeWc3Btn:@"I-V" frame:CGRectMake(lx, 52.0, w, h) fontSize:13.5];
+    [self.groupsToggleBtn addTarget:self action:@selector(onToggleGroups:) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:self.groupsToggleBtn];
 
     NSArray<NSString *> *romans = @[@"I", @"II", @"III", @"IV", @"V"];
     for (int i = 0; i < 5; i++) {
-      UIButton *g = [self makeWc3Btn:romans[i] frame:CGRectMake(lx, y, w, h) fontSize:15.5];
+      UIButton *g = [self makeWc3Btn:romans[i] frame:CGRectMake(lx, 52.0, w, h) fontSize:15.5];
       g.tag = i;
       [g addTarget:self action:@selector(onGroup:) forControlEvents:UIControlEventTouchUpInside];
       UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onHold:)];
       lp.minimumPressDuration = 0.35;
       [g addGestureRecognizer:lp];
       [self addSubview:g];
-      y += h + gap;
+      [self.groupBtns addObject:g];
     }
 
-    y += (extraGap - gap);
-    UIButton *base = [self makeWc3Btn:@"BASE" frame:CGRectMake(lx, y, w, h) fontSize:12.5];
-    [base addTarget:self action:@selector(onBase:) forControlEvents:UIControlEventTouchUpInside];
-    [self addSubview:base];
-    y += h + gap;
-
-    UIButton *hp = [self makeWc3Btn:@"HP" frame:CGRectMake(lx, y, w, h) fontSize:13.0];
-    [hp addTarget:self action:@selector(onHp:) forControlEvents:UIControlEventTouchUpInside];
-    [self addSubview:hp];
+    [self layoutLeftButtons];
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+      (void)n;
+      g_fingers.clear(); g_one_finger_active = false; g_is_dragging = false; g_left_btn_held = false;
+      g_two_finger_pan = false; g_three_finger_zoom = false; UpdatePanArrows(0);
+    }];
 
     // Desna strana: IDLE, KB, ESC centrirani po sredini slobodnog dela stranice
     CGFloat rx = frame.size.width - w - 10.0;
-    CGFloat totalRightH = (3 * h) + (2 * gap);
+    CGFloat totalRightH = (4 * h) + (3 * gap);
     CGFloat ry = MAX(40.0f, (playableH - totalRightH) * 0.5f + 14.0f);
 
     UIButton *idle = [self makeWc3Btn:@"IDLE" frame:CGRectMake(rx, ry, w, h) fontSize:12.5];
     idle.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
     [idle addTarget:self action:@selector(onIdle:) forControlEvents:UIControlEventTouchUpInside];
     [self addSubview:idle];
+    ry += h + gap;
+
+    UIButton *tabBtn = [self makeWc3Btn:@"TAB" frame:CGRectMake(rx, ry, w, h) fontSize:12.5];
+    tabBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    [tabBtn addTarget:self action:@selector(onTab:) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:tabBtn];
     ry += h + gap;
 
     UIButton *kb = [self makeWc3Btn:@"KB" frame:CGRectMake(rx, ry, w, h) fontSize:13.0];
@@ -366,6 +387,50 @@ extern "C" bool RefrozenIosHandleFinger(uint32_t type, int64_t finger_id, float 
   return self;
 }
 
+- (void)layoutLeftButtons {
+  CGFloat w = 52.0, h = 40.0, lx = 10.0, gap = 8.0, extraGap = 16.0;
+  CGFloat y = 52.0;
+
+  self.baseBtn.frame = CGRectMake(lx, y, w, h);
+  y += h + gap;
+  self.hpBtn.frame = CGRectMake(lx, y, w, h);
+  y += h + extraGap;
+
+  self.groupsToggleBtn.frame = CGRectMake(lx, y, w, h);
+  self.groupsToggleBtn.backgroundColor = self.groupsExpanded
+      ? [UIColor colorWithRed:0.25 green:0.18 blue:0.05 alpha:0.95]
+      : [UIColor colorWithRed:0.08 green:0.07 blue:0.06 alpha:0.74];
+  y += h + gap;
+
+  for (int i = 0; i < 5; i++) {
+    bool isSaved = ((self.savedGroupsMask >> i) & 1) != 0;
+    bool show = self.groupsExpanded || isSaved;
+    UIButton *g = self.groupBtns[i];
+    g.hidden = !show;
+    if (show) {
+      g.frame = CGRectMake(lx, y, w, h);
+      y += h + gap;
+    }
+  }
+}
+
+- (void)layoutSubviews {
+  [super layoutSubviews];
+  [self layoutLeftButtons];
+  static CGSize s_lastSz = CGSizeZero;
+  if (!CGSizeEqualToSize(s_lastSz, self.bounds.size)) {
+    s_lastSz = self.bounds.size;
+    g_fingers.clear(); g_one_finger_active = false; g_is_dragging = false; g_left_btn_held = false;
+    g_two_finger_pan = false; g_three_finger_zoom = false; UpdatePanArrows(0);
+  }
+}
+
+- (void)onToggleGroups:(UIButton *)s {
+  (void)s;
+  self.groupsExpanded = !self.groupsExpanded;
+  [self layoutLeftButtons];
+}
+
 - (void)onBase:(UIButton *)s { (void)s; TapKeyWithOptionalCtrl(SDL_SCANCODE_BACKSPACE, false, false); }
 - (void)onIdle:(UIButton *)s { (void)s; TapKeyWithOptionalCtrl(SDL_SCANCODE_F8, false, false); }
 - (void)onTab:(UIButton *)s { (void)s; TapKeyWithOptionalCtrl(SDL_SCANCODE_TAB, false, false); }
@@ -376,7 +441,7 @@ extern "C" bool RefrozenIosHandleFinger(uint32_t type, int64_t finger_id, float 
   [s setTitle:(g_smart_mode ? @"SMART" : @"L-CLK") forState:UIControlStateNormal];
   s.backgroundColor = g_smart_mode
       ? [UIColor colorWithRed:0.10 green:0.32 blue:0.55 alpha:0.95]
-      : [UIColor colorWithRed:0.08 green:0.07 blue:0.06 alpha:0.88];
+      : [UIColor colorWithRed:0.08 green:0.07 blue:0.06 alpha:0.74];
 }
 
 - (void)onGroup:(UIButton *)s {
@@ -387,6 +452,7 @@ extern "C" bool RefrozenIosHandleFinger(uint32_t type, int64_t finger_id, float 
   self.lastGroupTapped = idx; self.lastGroupTapTime = now;
   if (((self.savedGroupsMask >> idx) & 1) == 0) {
     self.savedGroupsMask |= (1 << idx);
+    [self layoutLeftButtons];
     s.backgroundColor = [UIColor colorWithRed:0.25 green:0.18 blue:0.05 alpha:0.95];
     TapKeyWithOptionalCtrl(sc, true, false);
   } else {
@@ -408,7 +474,7 @@ extern "C" bool RefrozenIosHandleFinger(uint32_t type, int64_t finger_id, float 
   PushSdlKey(SDL_SCANCODE_LALT, self.hpToggled ? SDL_KMOD_LALT : SDL_KMOD_NONE, self.hpToggled);
   s.backgroundColor = self.hpToggled
       ? [UIColor colorWithRed:0.35 green:0.24 blue:0.06 alpha:0.95]
-      : [UIColor colorWithRed:0.08 green:0.07 blue:0.06 alpha:0.88];
+      : [UIColor colorWithRed:0.08 green:0.07 blue:0.06 alpha:0.74];
 }
 
 - (void)onKb:(UIButton *)s {

@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index fc709d5..63226b9 100644
+index fc709d5..72d2ab2 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -12,10 +12,24 @@ include(FetchContent)
@@ -156,20 +156,31 @@ index fc709d5..63226b9 100644
  find_library(RECOMP_LLVM_DEMANGLE libLLVMDemangle.a
    PATHS "${RECOMP_LLVM_ROOT}/lib64" "${RECOMP_LLVM_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
  target_link_libraries(recomp_dbghelp PUBLIC recomp_runtime "${RECOMP_LLVM_DEMANGLE}")
+@@ -315,7 +331,7 @@ function(recomp_add_lifted target dir)
+   target_compile_features(${target} PRIVATE cxx_std_20)
+   # -fnon-call-exceptions: guest access violations are raised from the
+   # SIGSEGV handler and may unwind (GuestResume) out of the faulting frame.
+-  target_compile_options(${target} PRIVATE -O2 -g0 -fno-strict-aliasing
++  target_compile_options(${target} PRIVATE -O3 -g0 -fno-strict-aliasing
+                          -fnon-call-exceptions ${RECOMP_X87_FP_FLAGS}
+                          ${RECOMP_FAULT_FRAME_FLAGS})
+ endfunction()
 diff --git a/src/runtime/hle/kernel32_file.cpp b/src/runtime/hle/kernel32_file.cpp
-index 4f6bddb..aaadf0e 100644
+index 4f6bddb..0f75a29 100644
 --- a/src/runtime/hle/kernel32_file.cpp
 +++ b/src/runtime/hle/kernel32_file.cpp
-@@ -344,6 +344,7 @@ HLE("kernel32.dll", CreateFileA, 7) {
-   std::string gpath = GStr(Arg(c, 0));
-   uint32_t access = Arg(c, 1), disp = Arg(c, 4);
-   std::string path = HostPath(gpath);
-+  std::fprintf(stderr, "[CF] %s -> %s\n", gpath.c_str(), path.c_str());
-   bool write = access & 0x40000000;  // GENERIC_WRITE
-   bool read = access & 0x80000000;   // GENERIC_READ
-   int flags = write ? (read ? O_RDWR : O_WRONLY) : O_RDONLY;
+@@ -371,6 +371,9 @@ HLE("kernel32.dll", CreateFileA, 7) {
+     MakeDirs(path.substr(0, path.find_last_of('/')));
+   }
+   int fd = open(path.c_str(), flags | O_CLOEXEC, 0644);
++#if defined(__APPLE__)
++  if (fd >= 0 && !write) fcntl(fd, F_RDAHEAD, 1);
++#endif
+   if (fd < 0) {
+     RECOMP_TRACE("  CreateFileA(%s) -> %s: %s\n", gpath.c_str(), path.c_str(),
+               std::strerror(errno));
 diff --git a/src/runtime/hle/user32_window.cpp b/src/runtime/hle/user32_window.cpp
-index bc6b2b2..a41a78c 100644
+index bc6b2b2..2af1121 100644
 --- a/src/runtime/hle/user32_window.cpp
 +++ b/src/runtime/hle/user32_window.cpp
 @@ -7,6 +7,14 @@
@@ -334,40 +345,25 @@ index bc6b2b2..a41a78c 100644
    std::lock_guard<std::recursive_mutex> lk(g_mu);
    for (auto& [h, w] : g_windows) {
      if (w.sdl != sdl) continue;
+@@ -1386,7 +1519,7 @@ std::vector<ModeSize> DisplayModeSizes() {
+   EnsureSdlVideo();
+   // Never smaller than a 1024x768 desktop, so the classic modes stay.
+   const int mw = std::max(g_desktop_w, 1024), mh = std::max(g_desktop_h, 768);
+-  std::vector<ModeSize> v{{g_desktop_w, g_desktop_h}};
++  std::vector<ModeSize> v{{g_desktop_w, g_desktop_h}, {g_desktop_w / 2, g_desktop_h / 2}};
+   for (const ModeSize& s : kSizes)
+     if (s.w <= mw && s.h <= mh) v.push_back(s);
+   std::sort(v.begin(), v.end(),
 diff --git a/src/runtime/hle/winmm_wave.cpp b/src/runtime/hle/winmm_wave.cpp
-index 7c6d02e..0afd6cc 100644
+index 7c6d02e..c7f9137 100644
 --- a/src/runtime/hle/winmm_wave.cpp
 +++ b/src/runtime/hle/winmm_wave.cpp
-@@ -1,3 +1,4 @@
-+#include <pthread.h>
- // winmm wave output: one wave output device (device 0, also the wave
- // mapper's) on an SDL audio stream per open handle. Programs that mix
- // themselves (Miles) hand over PCM blocks in WAVEHDRs; a block is done when
-@@ -86,6 +87,9 @@ void Notify(Ctx& c, Device& d, uint32_t msg, uint32_t p1) {
- // The device thread: returns blocks the stream has consumed (or, after a
- // reset, all of them), oldest first.
- void Loop(Device* d) {
-+#if defined(__APPLE__)
-+  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-+#endif
-   d->host_id = std::this_thread::get_id();
-   std::unique_lock<std::mutex> l(g_mu);
-   while (!d->closing) {
-@@ -107,7 +111,7 @@ void Loop(Device* d) {
-       d->reset = false;
-       g_cv.notify_all();
-     }
--    g_cv.wait_for(l, std::chrono::milliseconds(2));
-+    g_cv.wait_for(l, std::chrono::microseconds(500));
-   }
- }
- 
-@@ -180,7 +184,7 @@ HLE("winmm.dll", waveOutOpen, 6) {
+@@ -180,7 +180,7 @@ HLE("winmm.dll", waveOutOpen, 6) {
    SDL_ResumeAudioStreamDevice(s);
    auto* d = new Device;
    d->stream = s;
 -  d->slack = 16 * align;
-+  d->slack = 256 * align;
++  d->slack = 26500;
    d->callback = cb;
    d->instance = inst;
    d->flags = flags;
@@ -403,3 +399,17 @@ index 455d45a..0fbcaba 100644
  }
  #pragma clang diagnostic pop
  
+diff --git a/src/runtime/process.cpp b/src/runtime/process.cpp
+index 0af674c..053144f 100644
+--- a/src/runtime/process.cpp
++++ b/src/runtime/process.cpp
+@@ -205,6 +205,9 @@ static void CheckHostFp() {
+ // Returns its exit code.
+ static uint32_t RunGuestThread(Thread* t, uint32_t entry,
+                                const uint32_t* param) {
++#if defined(__APPLE__)
++  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++#endif
+   // Thread start is a full barrier on Windows. pthread_create already
+   // makes the creator's writes visible here; the fence states it for
+   // weakly ordered hosts like every other guest sync point
