@@ -62,6 +62,7 @@ Huge gratitude goes to **retronative** and the upstream [reFrozen]([https://gith
 * [Part 1: iPadOS ARM64 Port Engineering](docs/PART1_IOS_PORT_ENGINEERING.md)
 * [Part 2: Step-by-Step Build & Packaging Guide](docs/PART2_BUILD_AND_PACKAGING.md)
 * [Part 3: Architecture & Touch Controls Reference](docs/PART3_ARCHITECTURE_AND_CONTROLS.md)
+- [Part 4: Port Evolution, Troubleshooting & Solutions (v1.0.0 → v1.1.0)](docs/PART4_PORT_TROUBLESHOOTING.md)
 
 ---
 
