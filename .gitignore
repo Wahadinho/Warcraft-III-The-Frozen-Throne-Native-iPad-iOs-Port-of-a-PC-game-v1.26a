@@ -1,0 +1,9 @@
+build/
+third_party/
+game/
+tools/
+*.ipa
+*.mpq
+*.exe
+*.dll
+.DS_Store
